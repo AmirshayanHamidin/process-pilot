@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Process Pilot</title>
+<style>
+  :root{
+    --ink:#16233a; --paper:#fbfaf7; --line:#d8d4ca;
+    --go:#1f6f43; --stop:#a33a2a; --mark:#f2c14e;
+    --mut:#6b7280;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font:16px/1.55 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--paper);color:var(--ink)}
+  header{padding:20px 24px;border-bottom:2px solid var(--ink)}
+  header h1{font-size:20px;letter-spacing:.2px}
+  header p{color:var(--mut);font-size:14px}
+  .wrap{display:grid;grid-template-columns:230px 1fr;min-height:calc(100vh - 78px)}
+  @media(max-width:760px){.wrap{grid-template-columns:1fr}.rail{display:none}}
+  /* Left rail: the real paperwork this flow replaces */
+  .rail{border-right:1px solid var(--line);padding:20px}
+  .rail h2{font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:var(--mut);margin-bottom:12px}
+  .rail li{list-style:none;font-size:13px;padding:7px 0 7px 24px;position:relative;color:var(--mut)}
+  .rail li::before{content:"";position:absolute;left:0;top:11px;width:12px;height:12px;border:1.5px solid var(--line);border-radius:3px;background:#fff}
+  .rail li.done{color:var(--ink)}
+  .rail li.done::before{background:var(--mark);border-color:var(--ink)}
+  main{padding:32px 24px;max-width:620px}
+  select.flowpick{font-size:15px;padding:8px;border:1px solid var(--line);border-radius:6px;background:#fff;margin-bottom:24px}
+  .step{background:#fff;border:1px solid var(--line);border-radius:10px;padding:24px}
+  .step .why{font-size:13px;color:var(--mut);margin-top:6px}
+  .step h3{font-size:19px;font-weight:600}
+  .opts{margin-top:16px;display:grid;gap:8px}
+  .opts button, .next{font-size:15px;padding:11px 14px;border:1.5px solid var(--ink);border-radius:8px;background:#fff;cursor:pointer;text-align:left}
+  .opts button:hover{background:var(--mark)}
+  input[type=text],input[type=number]{width:100%;font-size:15px;padding:11px;border:1.5px solid var(--line);border-radius:8px;margin-top:14px}
+  .next{margin-top:12px;background:var(--ink);color:#fff;text-align:center;width:100%}
+  .result{border-left:4px solid var(--go);padding:16px;background:#fff;border-radius:0 8px 8px 0}
+  .result.no{border-color:var(--stop)}
+  .result h3{margin-bottom:8px}
+  pre{margin-top:16px;background:#111827;color:#e5e7eb;padding:14px;border-radius:8px;font-size:12px;overflow:auto}
+  .bar{height:4px;background:var(--line);border-radius:2px;margin-bottom:20px}
+  .bar i{display:block;height:100%;background:var(--go);border-radius:2px;transition:width .2s}
+</style>
+</head>
+<body>
+<header>
+  <h1>Process Pilot</h1>
+  <p>Plain-language walkthroughs for processes people are afraid of getting wrong.</p>
+</header>
+<div class="wrap">
+  <aside class="rail">
+    <h2>Paperwork this replaces</h2>
+    <ul id="rail"></ul>
+  </aside>
+  <main>
+    <select class="flowpick" id="pick"></select>
+    <div class="bar"><i id="bar" style="width:0"></i></div>
+    <div id="stage"></div>
+  </main>
+</div>
+
+<script>
+/* =====================================================================
+   FLOW ENGINE, generic. To adapt to a new process, add a flow object.
+   Node types:
+     choice : {q, why, options:[{label, next|end, set}]}
+     input  : {q, why, key, kind:"text"|"number", next}
+     end    : {ok:true|false, msg, actions:[..]}
+   "set" stores answers, everything collected lands in window.answers,
+   which is exactly the payload the Playwright script consumes.
+   ===================================================================== */
+
+const FLOWS = {
+
+calfresh: {
+  title: "CalFresh (food benefits), am I eligible and what do I file",
+  paperwork: ["CF 285 application", "Income verification", "Rent or utility proof", "Interview scheduling"],
+  start: "hh",
+  nodes: {
+    hh:  {type:"input", kind:"number", key:"household", q:"How many people live and eat together in your home?",
+          why:"CalFresh counts your household, not just you.", next:"income"},
+    income:{type:"input", kind:"number", key:"monthly_income", q:"Roughly, what is your household's total monthly income before taxes?",
+          why:"An estimate is fine. You are not signing anything yet.", next:"student"},
+    student:{type:"choice", q:"Is anyone in the household a college student enrolled at least half time?",
+          why:"Students have extra rules, but most working students still qualify.",
+          options:[
+            {label:"Yes", set:{student:true}, next:"work"},
+            {label:"No",  set:{student:false}, next:"verdict"}
+          ]},
+    work:{type:"choice", q:"Does that student work 20+ hours a week, get work study, or care for a child?",
+          options:[
+            {label:"Yes, at least one of those", set:{student_exempt:true}, next:"verdict"},
+            {label:"No", set:{student_exempt:false}, next:"verdict"}
+          ]},
+    verdict:{type:"logic", run:(a)=>{
+        const limits = {1:2510, 2:3407, 3:4304, 4:5200, 5:6097, 6:6994};
+        const cap = limits[Math.min(a.household,6)] || 6994;
+        if (a.student && !a.student_exempt) return "maybe";
+        return a.monthly_income <= cap ? "yes" : "no";
+      }},
+    yes:{type:"end", ok:true, msg:"You likely qualify. Next step takes about 10 minutes.",
+         actions:["We prefill the CF 285 with what you just told us", "You review it, nothing is submitted without you", "Apply at GetCalFresh.org or your county office"]},
+    maybe:{type:"end", ok:true, msg:"Student rules apply, but exemptions are broad and worth a real check.",
+         actions:["We list the exemptions in plain language", "You pick any that fit", "Then same prefill flow as everyone else"]},
+    no:{type:"end", ok:false, msg:"Income looks over the limit, but deductions for rent and childcare can change that.",
+         actions:["Answer 2 more questions about rent and dependents", "We re-run the numbers with deductions"]}
+  }
+},
+
+bizreg: {
+  title: "SF small business registration, first-time seller or freelancer",
+  paperwork: ["Business Registration (Treasurer & Tax Collector)", "Fictitious Business Name", "Seller's Permit (CDTFA)", "Home Occupancy rules"],
+  start: "what",
+  nodes: {
+    what:{type:"choice", q:"What are you starting?",
+          why:"Different work triggers different registrations. Most people only need 1 or 2 of the 4.",
+          options:[
+            {label:"Freelance services (design, tutoring, code)", set:{kind:"services"}, next:"name"},
+            {label:"Selling physical goods", set:{kind:"goods"}, next:"name"},
+            {label:"Food from home", set:{kind:"food"}, next:"name"}
+          ]},
+    name:{type:"choice", q:"Will you operate under your own legal name, or a brand name?",
+          why:"A brand name means one extra filing (Fictitious Business Name), that is all.",
+          options:[
+            {label:"My own name", set:{fbn:false}, next:"details"},
+            {label:"A brand name", set:{fbn:true}, next:"details"}
+          ]},
+    details:{type:"input", kind:"text", key:"biz_name", q:"What should we call it on the forms?", next:"verdict"},
+    verdict:{type:"logic", run:(a)=> "plan"},
+    plan:{type:"end", ok:true, msg:"Here is your actual to-do list, not the city's 12-page version.",
+          actions:["Register with SF Treasurer & Tax Collector, everyone needs this one",
+                   "Seller's Permit only if you chose goods or food",
+                   "FBN filing only if you chose a brand name",
+                   "We prefill each form from your answers above"]}
+  }
+}
+
+};
+
+/* ---------- runner ---------- */
+let flow, node, answers = {}, seen = 0, total = 0;
+
+const pick = document.getElementById('pick');
+for (const [k,f] of Object.entries(FLOWS)) pick.add(new Option(f.title, k));
+pick.onchange = () => load(pick.value);
+
+function load(key){
+  flow = FLOWS[key]; answers = {}; seen = 0;
+  total = Object.values(flow.nodes).filter(n=>n.type==='choice'||n.type==='input').length;
+  const rail = document.getElementById('rail');
+  rail.innerHTML = flow.paperwork.map(p=>`<li>${p}</li>`).join('');
+  go(flow.start);
+}
+
+function go(id){
+  node = flow.nodes[id];
+  if (node.type === 'logic') return go(node.run(answers));
+  if (node.type === 'end') return renderEnd();
+  seen++;
+  document.getElementById('bar').style.width = Math.min(100, seen/total*100) + '%';
+  const s = document.getElementById('stage');
+  if (node.type === 'choice'){
+    s.innerHTML = `<div class="step"><h3>${node.q}</h3>${node.why?`<p class="why">${node.why}</p>`:''}
+      <div class="opts">${node.options.map((o,i)=>`<button onclick="choose(${i})">${o.label}</button>`).join('')}</div></div>`;
+  } else {
+    s.innerHTML = `<div class="step"><h3>${node.q}</h3>${node.why?`<p class="why">${node.why}</p>`:''}
+      <input type="${node.kind}" id="inp" autofocus>
+      <button class="next" onclick="submitInput()">Continue</button></div>`;
+    document.getElementById('inp').focus();
+  }
+}
+
+function choose(i){
+  const o = node.options[i];
+  Object.assign(answers, o.set||{});
+  go(o.next);
+}
+function submitInput(){
+  const v = document.getElementById('inp').value;
+  if (!v) return;
+  answers[node.key] = node.kind==='number' ? Number(v) : v;
+  go(node.next);
+}
+
+function renderEnd(){
+  document.getElementById('bar').style.width = '100%';
+  document.querySelectorAll('#rail li').forEach(li=>li.classList.add('done'));
+  document.getElementById('stage').innerHTML =
+    `<div class="result ${node.ok?'':'no'}">
+      <h3>${node.ok ? 'Good news' : 'Not yet, but not a dead end'}</h3>
+      <p>${node.msg}</p>
+      <div class="opts" style="margin-top:14px">${node.actions.map(a=>`<button disabled style="cursor:default">${a}</button>`).join('')}</div>
+    </div>
+    <pre>// payload for automation/fill_form.js\n${JSON.stringify(answers,null,2)}</pre>`;
+}
+
+load(pick.value = 'calfresh');
+</script>
+</body>
+</html>
